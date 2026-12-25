@@ -2,6 +2,12 @@
 
 Prototype original de football automobile 3D jouable dans le navigateur, inspiré de Rocket League. Le projet utilise Three.js, TypeScript et Vite, avec une arène et des modèles générés procéduralement.
 
+## Aperçu du gameplay
+
+![Partie automatisée avec conduite, nitro et but](docs/gameplay.gif)
+
+[Capture d’écran du but](docs/gameplay.png)
+
 ## Lancer le jeu
 
 ```bash
