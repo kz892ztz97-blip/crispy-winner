@@ -5,8 +5,9 @@ Prototype original de football automobile 3D jouable dans le navigateur, inspir�
 ## Rendu et fluidité
 
 - Géométrie statique regroupée, pads instanciés et ombres 1024p pour réduire les draw calls.
+- Physique 120 Hz et cible 120 FPS sur écran compatible ; la fréquence réelle dépend de la dalle et du GPU.
 - Résolution adaptative sur GPU et mode performance automatique pour les rendus logiciels.
-- Stadium néon blue/orange, tribunes, écrans, pads de boost fonctionnels, traînée du ballon et particules de but.
+- Stadium néon blue/orange, tribunes, écrans avec score en direct, pads de boost, traînée du ballon et particules de but.
 
 ## Aperçu du gameplay
 

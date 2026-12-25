@@ -8,7 +8,8 @@ export const BALL_RADIUS = 1.05;
 export const CAR_COLLISION_RADIUS = 1.4;
 export const CAR_CENTER_HEIGHT = 0.75;
 export const MATCH_DURATION = 120;
-export const FIXED_TIME_STEP = 1 / 60;
+export const TARGET_FPS = 120;
+export const FIXED_TIME_STEP = 1 / TARGET_FPS;
 
 export const TEAM_COLORS = {
   player: 0x27c2ff,

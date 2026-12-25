@@ -22,6 +22,7 @@ export interface ArenaView {
   playerGoalLight: THREE.PointLight;
   aiGoalLight: THREE.PointLight;
   update: (elapsed: number, padTimers: number[]) => void;
+  updateScoreboard: (text: string) => void;
 }
 
 interface BoxPlacement {
@@ -181,13 +182,18 @@ function createCrowd(): THREE.Points {
   );
 }
 
-function createScreen(text: string, color: number): THREE.Mesh {
+function createScreen(team: string, color: number): { mesh: THREE.Mesh; update: (text: string) => void } {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 128;
   const context = canvas.getContext('2d');
   const colorStyle = `#${color.toString(16).padStart(6, '0')}`;
-  if (context) {
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const update = (text: string): void => {
+    if (!context) {
+      return;
+    }
     const gradient = context.createLinearGradient(0, 0, 512, 128);
     gradient.addColorStop(0, '#07101f');
     gradient.addColorStop(0.5, colorStyle);
@@ -197,16 +203,19 @@ function createScreen(text: string, color: number): THREE.Mesh {
     context.strokeStyle = 'rgba(255,255,255,0.65)';
     context.lineWidth = 4;
     context.strokeRect(5, 5, 502, 118);
-    context.fillStyle = '#ffffff';
-    context.font = '900 42px system-ui';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
-    context.fillText(text, 256, 66);
-  }
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
+    context.fillStyle = '#ffffff';
+    context.font = '800 20px system-ui';
+    context.fillText(team, 256, 30);
+    context.font = '900 38px system-ui';
+    context.fillText(text, 256, 82);
+    texture.needsUpdate = true;
+  };
+  update('0 : 0   •   02:00');
   const material = new THREE.MeshBasicMaterial({ map: texture, toneMapped: false });
-  return new THREE.Mesh(new THREE.PlaneGeometry(12, 3), material);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(12, 3), material);
+  return { mesh, update };
 }
 
 function createBoostPads(group: THREE.Group): (elapsed: number, timers: number[]) => void {
@@ -385,15 +394,22 @@ export function createArena(): ArenaView {
   );
   group.add(createCrowd());
 
+  const scoreboardUpdaters: ((text: string) => void)[] = [];
   for (const sign of [-1, 1]) {
     const screen = createScreen(sign === 1 ? 'BLUE ARMY' : 'ORANGE ARMY', sign === 1 ? 0x27c2ff : 0xff7a45);
-    screen.position.set(0, 8.5, sign * 31);
-    screen.rotation.y = sign === 1 ? Math.PI : 0;
-    group.add(screen);
+    screen.mesh.position.set(0, 8.5, sign * 31);
+    screen.mesh.rotation.y = sign === 1 ? Math.PI : 0;
+    group.add(screen.mesh);
+    scoreboardUpdaters.push(screen.update);
   }
 
   const update = createBoostPads(group);
-  return { group, playerGoalLight: playerGoal.light, aiGoalLight: aiGoal.light, update };
+  const updateScoreboard = (text: string): void => {
+    for (const updateScreen of scoreboardUpdaters) {
+      updateScreen(text);
+    }
+  };
+  return { group, playerGoalLight: playerGoal.light, aiGoalLight: aiGoal.light, update, updateScoreboard };
 }
 
 export function createLighting(scene: THREE.Scene): void {

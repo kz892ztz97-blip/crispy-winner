@@ -3,10 +3,11 @@ import {
   BOOST_PADS,
   FIXED_TIME_STEP,
   MATCH_DURATION,
+  TARGET_FPS,
   TEAM_COLORS,
 } from './constants';
 import { GameEffects } from './effects';
-import { advanceClock, getWinner } from './match';
+import { advanceClock, formatTime, getWinner } from './match';
 import type { Scores } from './match';
 import {
   clamp,
@@ -42,6 +43,8 @@ const CONTROL_CODES = new Set([
   'ShiftRight',
 ]);
 
+const MAX_PHYSICS_STEPS = 12;
+
 type GameStatus = 'ready' | 'playing' | 'paused' | 'ended';
 
 export interface HudSnapshot {
@@ -76,6 +79,8 @@ export class RocketGame {
   private readonly softwareRenderer: boolean;
   private pixelRatio: number;
   private frameTimeAverage = 1 / 60;
+  private fastestFrame = 1;
+  private highRefreshDisplay = false;
   private qualityTimer = 0;
   private readonly player = createCarState(0, 14, Math.PI);
   private readonly ai = createCarState(0, -14, 0);
@@ -124,6 +129,8 @@ export class RocketGame {
     this.renderer.toneMappingExposure = 1.15;
     this.renderer.domElement.id = 'game-canvas';
     this.renderer.domElement.dataset.renderMode = this.softwareRenderer ? 'performance' : 'high';
+    this.renderer.domElement.dataset.targetFps = TARGET_FPS.toString();
+    this.renderer.domElement.dataset.displayMode = this.softwareRenderer ? 'software' : 'detecting';
     this.renderer.domElement.dataset.pixelRatio = this.pixelRatio.toFixed(2);
     this.renderer.domElement.setAttribute('aria-label', 'Arène de football automobile 3D');
     container.appendChild(this.renderer.domElement);
@@ -262,12 +269,12 @@ export class RocketGame {
       } else {
         this.accumulator += deltaSeconds;
         let steps = 0;
-        while (this.accumulator >= FIXED_TIME_STEP && this.resetTimer <= 0 && steps < 6) {
+        while (this.accumulator >= FIXED_TIME_STEP && this.resetTimer <= 0 && steps < MAX_PHYSICS_STEPS) {
           this.step(FIXED_TIME_STEP);
           this.accumulator -= FIXED_TIME_STEP;
           steps += 1;
         }
-        if (steps === 6) {
+        if (steps === MAX_PHYSICS_STEPS) {
           this.accumulator = 0;
         }
         if (this.resetTimer <= 0) {
@@ -506,15 +513,20 @@ export class RocketGame {
     if (this.softwareRenderer) {
       return;
     }
+    this.fastestFrame = Math.min(this.fastestFrame, sample);
     this.qualityTimer += sample;
     if (this.qualityTimer < 3) {
       return;
     }
     this.qualityTimer = 0;
+    this.highRefreshDisplay = this.fastestFrame < 1 / 90;
+    const reductionThreshold = this.highRefreshDisplay ? 1 / 100 : 1 / 42;
+    const increaseThreshold = this.highRefreshDisplay ? 1 / 115 : 1 / 58;
+    this.renderer.domElement.dataset.displayMode = this.highRefreshDisplay ? '120hz' : 'standard';
     let nextPixelRatio = this.pixelRatio;
-    if (this.frameTimeAverage > 1 / 42) {
+    if (this.frameTimeAverage > reductionThreshold) {
       nextPixelRatio = Math.max(0.75, this.pixelRatio - 0.25);
-    } else if (this.frameTimeAverage < 1 / 58) {
+    } else if (this.frameTimeAverage < increaseThreshold) {
       nextPixelRatio = Math.min(this.maxPixelRatio, this.pixelRatio + 0.1);
     }
     if (nextPixelRatio !== this.pixelRatio) {
@@ -528,6 +540,9 @@ export class RocketGame {
     this.renderer.domElement.dataset.fps = Math.round(1 / this.frameTimeAverage).toString();
     this.renderer.domElement.dataset.drawCalls = this.renderer.info.render.calls.toString();
     this.renderer.domElement.dataset.triangles = this.renderer.info.render.triangles.toString();
+    this.arena.updateScoreboard(
+      `${this.scores.player} : ${this.scores.ai}   •   ${formatTime(this.timeRemaining)}`,
+    );
     this.callbacks.onHud?.({
       scores: { ...this.scores },
       timeRemaining: this.timeRemaining,

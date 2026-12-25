@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BALL_RADIUS, BOOST_PADS, FIELD_HALF_LENGTH, FIELD_HALF_WIDTH } from './constants';
+import { BALL_RADIUS, BOOST_PADS, FIELD_HALF_LENGTH, FIELD_HALF_WIDTH, FIXED_TIME_STEP, TARGET_FPS } from './constants';
 import { advanceClock, formatTime, getWinner } from './match';
 import {
   createBallState,
@@ -101,6 +101,11 @@ describe('AI and match', () => {
     const input = getAiInput(car, ball);
     expect(input.steer).toBeGreaterThan(0);
     expect(input.throttle).toBeGreaterThan(0);
+  });
+
+  it('utilise une cible de rendu et une physique à 120 Hz', () => {
+    expect(TARGET_FPS).toBe(120);
+    expect(FIXED_TIME_STEP).toBe(1 / 120);
   });
 
   it('formate le chrono et calcule le vainqueur', () => {
