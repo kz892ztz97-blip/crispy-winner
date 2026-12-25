@@ -6,7 +6,7 @@ Prototype original de football automobile 3D jouable dans le navigateur, inspir�
 
 ![Partie automatisée avec conduite, nitro et but](docs/gameplay.gif)
 
-[Capture d’écran du but](docs/gameplay.png)
+[Voir la vidéo MP4](docs/gameplay.mp4) · [Capture d’écran du but](docs/gameplay.png)
 
 ## Lancer le jeu
 
