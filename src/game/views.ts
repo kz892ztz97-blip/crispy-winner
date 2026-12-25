@@ -1,7 +1,9 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   ARENA_HEIGHT,
   BALL_RADIUS,
+  BOOST_PADS,
   FIELD_HALF_LENGTH,
   FIELD_HALF_WIDTH,
   GOAL_DEPTH,
@@ -19,6 +21,13 @@ export interface ArenaView {
   group: THREE.Group;
   playerGoalLight: THREE.PointLight;
   aiGoalLight: THREE.PointLight;
+  update: (elapsed: number, padTimers: number[]) => void;
+}
+
+interface BoxPlacement {
+  size: readonly [number, number, number];
+  position: readonly [number, number, number];
+  rotationX?: number;
 }
 
 function createBox(
@@ -35,30 +44,78 @@ function createBox(
   return mesh;
 }
 
+function createBoxBatch(placements: BoxPlacement[], material: THREE.Material): THREE.Mesh {
+  const geometries = placements.map((placement) => {
+    const geometry = new THREE.BoxGeometry(1, 1, 1);
+    const position = new THREE.Vector3(...placement.position);
+    const scale = new THREE.Vector3(...placement.size);
+    const rotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(placement.rotationX ?? 0, 0, 0));
+    geometry.applyMatrix4(new THREE.Matrix4().compose(position, rotation, scale));
+    return geometry;
+  });
+  const geometry = mergeGeometries(geometries, false);
+  for (const item of geometries) {
+    item.dispose();
+  }
+  if (!geometry) {
+    throw new Error('Unable to batch box geometry');
+  }
+  return new THREE.Mesh(geometry, material);
+}
+
+function createGlowSprite(color: number, scale: number): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const context = canvas.getContext('2d');
+  const red = (color >> 16) & 255;
+  const green = (color >> 8) & 255;
+  const blue = color & 255;
+  if (context) {
+    const gradient = context.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gradient.addColorStop(0, `rgba(${red},${green},${blue},0.9)`);
+    gradient.addColorStop(0.3, `rgba(${red},${green},${blue},0.42)`);
+    gradient.addColorStop(1, `rgba(${red},${green},${blue},0)`);
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, 128, 128);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    opacity: 0.62,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.set(scale, scale, 1);
+  return sprite;
+}
+
 function createGoal(sign: number, color: number): { group: THREE.Group; light: THREE.PointLight } {
   const group = new THREE.Group();
   const frameMaterial = new THREE.MeshStandardMaterial({
     color,
     emissive: color,
-    emissiveIntensity: 1.6,
+    emissiveIntensity: 2.1,
     metalness: 0.65,
-    roughness: 0.25,
+    roughness: 0.22,
   });
   const frontZ = sign * FIELD_HALF_LENGTH;
   const backZ = sign * (FIELD_HALF_LENGTH + GOAL_DEPTH);
-  const postGeometry = new THREE.BoxGeometry(0.18, GOAL_HEIGHT, 0.18);
-
+  const placements: BoxPlacement[] = [];
   for (const x of [-GOAL_HALF_WIDTH, GOAL_HALF_WIDTH]) {
     for (const z of [frontZ, backZ]) {
-      const post = new THREE.Mesh(postGeometry, frameMaterial);
-      post.position.set(x, GOAL_HEIGHT / 2, z);
-      post.castShadow = true;
-      group.add(post);
+      placements.push({ size: [0.18, GOAL_HEIGHT, 0.18], position: [x, GOAL_HEIGHT / 2, z] });
     }
   }
-
-  group.add(createBox(GOAL_HALF_WIDTH * 2 + 0.18, 0.18, 0.18, frameMaterial, 0, GOAL_HEIGHT, frontZ));
-  group.add(createBox(GOAL_HALF_WIDTH * 2 + 0.18, 0.18, 0.18, frameMaterial, 0, GOAL_HEIGHT, backZ));
+  placements.push(
+    { size: [GOAL_HALF_WIDTH * 2 + 0.18, 0.18, 0.18], position: [0, GOAL_HEIGHT, frontZ] },
+    { size: [GOAL_HALF_WIDTH * 2 + 0.18, 0.18, 0.18], position: [0, GOAL_HEIGHT, backZ] },
+  );
+  group.add(createBoxBatch(placements, frameMaterial));
 
   const netVertices: number[] = [];
   for (let x = -GOAL_HALF_WIDTH; x <= GOAL_HALF_WIDTH; x += 1) {
@@ -74,29 +131,22 @@ function createGoal(sign: number, color: number): { group: THREE.Group; light: T
     const signedZ = sign * z;
     netVertices.push(-GOAL_HALF_WIDTH, GOAL_HEIGHT, signedZ, GOAL_HALF_WIDTH, GOAL_HEIGHT, signedZ);
   }
-
   const netGeometry = new THREE.BufferGeometry();
   netGeometry.setAttribute('position', new THREE.Float32BufferAttribute(netVertices, 3));
-  const net = new THREE.LineSegments(
-    netGeometry,
-    new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.28 }),
+  group.add(
+    new THREE.LineSegments(
+      netGeometry,
+      new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.38, blending: THREE.AdditiveBlending }),
+    ),
   );
-  group.add(net);
 
-  const light = new THREE.PointLight(color, 28, 20, 2);
+  const glow = createGlowSprite(color, 11);
+  glow.position.set(0, 2.8, frontZ);
+  group.add(glow);
+  const light = new THREE.PointLight(color, 32, 19, 2);
   light.position.set(0, 3.2, sign * (FIELD_HALF_LENGTH + 1));
   group.add(light);
   return { group, light };
-}
-
-function addWall(group: THREE.Group, mesh: THREE.Mesh): void {
-  group.add(mesh);
-  const edges = new THREE.LineSegments(
-    new THREE.EdgesGeometry(mesh.geometry),
-    new THREE.LineBasicMaterial({ color: 0x3b8ec9, transparent: true, opacity: 0.32 }),
-  );
-  edges.position.copy(mesh.position);
-  group.add(edges);
 }
 
 function createCrowd(): THREE.Points {
@@ -108,33 +158,93 @@ function createCrowd(): THREE.Points {
     return (seed - 1) / 2147483646;
   };
   const palette = [new THREE.Color(0x27c2ff), new THREE.Color(0xff7a45), new THREE.Color(0xdcecff)];
-
   for (let index = 0; index < 650; index += 1) {
     const side = index % 4;
     const along = (random() - 0.5) * 52;
     const height = 2.2 + random() * 6.5;
     if (side < 2) {
-      positions.push(side === 0 ? -18.5 : 18.5, height, along);
+      const sign = side === 0 ? -1 : 1;
+      positions.push(sign * (19 + random() * 3), height, along);
     } else {
-      positions.push(along, height, side === 2 ? -27 : 27);
+      const sign = side === 2 ? -1 : 1;
+      positions.push(along, height, sign * (27 + random() * 3));
     }
     const color = palette[Math.floor(random() * palette.length)];
     colors.push(color.r, color.g, color.b);
   }
-
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   return new THREE.Points(
     geometry,
-    new THREE.PointsMaterial({ size: 0.14, vertexColors: true, transparent: true, opacity: 0.85 }),
+    new THREE.PointsMaterial({ size: 0.16, vertexColors: true, transparent: true, opacity: 0.9 }),
   );
+}
+
+function createScreen(text: string, color: number): THREE.Mesh {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const context = canvas.getContext('2d');
+  const colorStyle = `#${color.toString(16).padStart(6, '0')}`;
+  if (context) {
+    const gradient = context.createLinearGradient(0, 0, 512, 128);
+    gradient.addColorStop(0, '#07101f');
+    gradient.addColorStop(0.5, colorStyle);
+    gradient.addColorStop(1, '#07101f');
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, 512, 128);
+    context.strokeStyle = 'rgba(255,255,255,0.65)';
+    context.lineWidth = 4;
+    context.strokeRect(5, 5, 502, 118);
+    context.fillStyle = '#ffffff';
+    context.font = '900 42px system-ui';
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    context.fillText(text, 256, 66);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const material = new THREE.MeshBasicMaterial({ map: texture, toneMapped: false });
+  return new THREE.Mesh(new THREE.PlaneGeometry(12, 3), material);
+}
+
+function createBoostPads(group: THREE.Group): (elapsed: number, timers: number[]) => void {
+  const geometry = new THREE.CylinderGeometry(1, 1, 0.07, 6);
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xffd166,
+    emissive: 0xff9f1c,
+    emissiveIntensity: 2.4,
+    metalness: 0.45,
+    roughness: 0.28,
+  });
+  const mesh = new THREE.InstancedMesh(geometry, material, BOOST_PADS.length);
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  mesh.frustumCulled = false;
+  group.add(mesh);
+  const dummy = new THREE.Object3D();
+  const update = (elapsed: number, timers: number[]): void => {
+    for (let index = 0; index < BOOST_PADS.length; index += 1) {
+      const pad = BOOST_PADS[index];
+      const active = timers[index] <= 0;
+      const baseScale = pad.large ? 1.25 : 0.72;
+      const scale = active ? baseScale * (1 + Math.sin(elapsed * 4 + index) * 0.08) : 0;
+      dummy.position.set(pad.x, 0.07, pad.z);
+      dummy.rotation.set(0, elapsed * (pad.large ? 1.2 : 0.7) + index, 0);
+      dummy.scale.set(scale, scale, scale);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(index, dummy.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  };
+  update(0, BOOST_PADS.map(() => 0));
+  return update;
 }
 
 export function createArena(): ArenaView {
   const group = new THREE.Group();
   const baseMaterial = new THREE.MeshStandardMaterial({ color: 0x080e1c, metalness: 0.65, roughness: 0.42 });
-  const pitchMaterial = new THREE.MeshStandardMaterial({ color: 0x0c2430, metalness: 0.25, roughness: 0.72 });
+  const pitchMaterial = new THREE.MeshStandardMaterial({ color: 0x102c3a, metalness: 0.28, roughness: 0.68 });
   const base = createBox(38, 0.7, 54, baseMaterial, 0, -0.42, 0);
   base.receiveShadow = true;
   group.add(base);
@@ -142,134 +252,190 @@ export function createArena(): ArenaView {
   pitch.receiveShadow = true;
   group.add(pitch);
 
-  const stripeMaterial = new THREE.MeshStandardMaterial({ color: 0x10303c, roughness: 0.8 });
-  for (let index = -5; index <= 5; index += 1) {
-    if (index % 2 === 0) {
-      group.add(createBox(FIELD_HALF_WIDTH * 2, 0.015, 2, stripeMaterial, 0, 0.008, index * 2));
-    }
+  const stripePlacements: BoxPlacement[] = [];
+  for (let index = -10; index <= 10; index += 2) {
+    stripePlacements.push({ size: [FIELD_HALF_WIDTH * 2, 0.015, 2], position: [0, 0.008, index * 2] });
   }
+  group.add(
+    createBoxBatch(
+      stripePlacements,
+      new THREE.MeshStandardMaterial({ color: 0x174150, roughness: 0.75, metalness: 0.15 }),
+    ),
+  );
 
-  const lineMaterial = new THREE.MeshBasicMaterial({ color: 0x8dd9e8, transparent: true, opacity: 0.58 });
-  group.add(createBox(FIELD_HALF_WIDTH * 2, 0.025, 0.08, lineMaterial, 0, 0.025, 0));
+  const blueZone = new THREE.MeshBasicMaterial({
+    color: 0x27c2ff,
+    transparent: true,
+    opacity: 0.07,
+    depthWrite: false,
+  });
+  const orangeZone = new THREE.MeshBasicMaterial({
+    color: 0xff7a45,
+    transparent: true,
+    opacity: 0.07,
+    depthWrite: false,
+  });
+  group.add(createBox(30, 0.012, 8, blueZone, 0, 0.018, 18));
+  group.add(createBox(30, 0.012, 8, orangeZone, 0, 0.018, -18));
+
+  const linePlacements: BoxPlacement[] = [
+    { size: [FIELD_HALF_WIDTH * 2, 0.025, 0.08], position: [0, 0.03, 0] },
+  ];
   for (const sign of [-1, 1]) {
-    group.add(createBox(FIELD_HALF_WIDTH * 2, 0.025, 0.08, lineMaterial, 0, 0.025, sign * FIELD_HALF_LENGTH));
-    group.add(createBox(GOAL_HALF_WIDTH * 2, 0.025, 0.08, lineMaterial, 0, 0.025, sign * 16));
-    group.add(createBox(0.08, 0.025, 6, lineMaterial, -GOAL_HALF_WIDTH, 0.025, sign * 19));
-    group.add(createBox(0.08, 0.025, 6, lineMaterial, GOAL_HALF_WIDTH, 0.025, sign * 19));
+    linePlacements.push(
+      { size: [FIELD_HALF_WIDTH * 2, 0.025, 0.08], position: [0, 0.03, sign * FIELD_HALF_LENGTH] },
+      { size: [GOAL_HALF_WIDTH * 2, 0.025, 0.08], position: [0, 0.03, sign * 16] },
+      { size: [0.08, 0.025, 6], position: [-GOAL_HALF_WIDTH, 0.03, sign * 19] },
+      { size: [0.08, 0.025, 6], position: [GOAL_HALF_WIDTH, 0.03, sign * 19] },
+      { size: [0.08, 0.025, FIELD_HALF_LENGTH * 2], position: [sign * FIELD_HALF_WIDTH, 0.03, 0] },
+    );
   }
-  for (const sign of [-1, 1]) {
-    group.add(createBox(0.08, 0.025, FIELD_HALF_LENGTH * 2, lineMaterial, sign * FIELD_HALF_WIDTH, 0.025, 0));
-  }
+  group.add(
+    createBoxBatch(
+      linePlacements,
+      new THREE.MeshBasicMaterial({ color: 0xa8e6f2, transparent: true, opacity: 0.68, depthWrite: false }),
+    ),
+  );
 
   const circle = new THREE.Mesh(
-    new THREE.RingGeometry(4.86, 5, 64),
-    new THREE.MeshBasicMaterial({ color: 0x8dd9e8, transparent: true, opacity: 0.58, side: THREE.DoubleSide }),
+    new THREE.RingGeometry(4.86, 5, 48),
+    new THREE.MeshBasicMaterial({ color: 0xa8e6f2, transparent: true, opacity: 0.68, side: THREE.DoubleSide }),
   );
   circle.rotation.x = -Math.PI / 2;
-  circle.position.y = 0.03;
+  circle.position.y = 0.035;
   group.add(circle);
   const centerSpot = new THREE.Mesh(
-    new THREE.CircleGeometry(0.16, 20),
+    new THREE.CircleGeometry(0.16, 16),
     new THREE.MeshBasicMaterial({ color: 0xd7fbff }),
   );
   centerSpot.rotation.x = -Math.PI / 2;
-  centerSpot.position.y = 0.032;
+  centerSpot.position.y = 0.037;
   group.add(centerSpot);
 
-  const wallMaterial = new THREE.MeshStandardMaterial({
-    color: 0x173a56,
-    emissive: 0x071a2c,
-    emissiveIntensity: 0.8,
-    transparent: true,
-    opacity: 0.26,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
+  const wallPlacements: BoxPlacement[] = [];
   for (const sign of [-1, 1]) {
-    addWall(
-      group,
-      createBox(0.18, ARENA_HEIGHT, FIELD_HALF_LENGTH * 2, wallMaterial, sign * (FIELD_HALF_WIDTH + 0.12), ARENA_HEIGHT / 2, 0),
-    );
+    wallPlacements.push({
+      size: [0.18, ARENA_HEIGHT, FIELD_HALF_LENGTH * 2],
+      position: [sign * (FIELD_HALF_WIDTH + 0.12), ARENA_HEIGHT / 2, 0],
+    });
   }
-
   const endSegmentWidth = FIELD_HALF_WIDTH - GOAL_HALF_WIDTH;
   for (const sign of [-1, 1]) {
     for (const xSign of [-1, 1]) {
-      addWall(
-        group,
-        createBox(
-          endSegmentWidth,
-          ARENA_HEIGHT,
-          0.18,
-          wallMaterial,
-          xSign * (GOAL_HALF_WIDTH + endSegmentWidth / 2),
-          ARENA_HEIGHT / 2,
-          sign * (FIELD_HALF_LENGTH + 0.12),
-        ),
-      );
+      wallPlacements.push({
+        size: [endSegmentWidth, ARENA_HEIGHT, 0.18],
+        position: [xSign * (GOAL_HALF_WIDTH + endSegmentWidth / 2), ARENA_HEIGHT / 2, sign * (FIELD_HALF_LENGTH + 0.12)],
+      });
     }
-    addWall(
-      group,
-      createBox(
-        GOAL_HALF_WIDTH * 2,
-        ARENA_HEIGHT - GOAL_HEIGHT,
-        0.18,
-        wallMaterial,
-        0,
-        (ARENA_HEIGHT + GOAL_HEIGHT) / 2,
-        sign * (FIELD_HALF_LENGTH + 0.12),
-      ),
+    wallPlacements.push({
+      size: [GOAL_HALF_WIDTH * 2, ARENA_HEIGHT - GOAL_HEIGHT, 0.18],
+      position: [0, (ARENA_HEIGHT + GOAL_HEIGHT) / 2, sign * (FIELD_HALF_LENGTH + 0.12)],
+    });
+  }
+  group.add(
+    createBoxBatch(
+      wallPlacements,
+      new THREE.MeshStandardMaterial({
+        color: 0x173a56,
+        emissive: 0x071a2c,
+        emissiveIntensity: 0.8,
+        transparent: true,
+        opacity: 0.2,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    ),
+  );
+
+  const glowPlacements: BoxPlacement[] = [];
+  for (const sign of [-1, 1]) {
+    glowPlacements.push(
+      { size: [0.12, 0.12, FIELD_HALF_LENGTH * 2], position: [sign * FIELD_HALF_WIDTH, ARENA_HEIGHT, 0] },
+      { size: [FIELD_HALF_WIDTH * 2, 0.12, 0.12], position: [0, ARENA_HEIGHT, sign * FIELD_HALF_LENGTH] },
     );
   }
+  group.add(
+    createBoxBatch(glowPlacements, new THREE.MeshBasicMaterial({ color: 0x2f9dff, toneMapped: false })),
+  );
 
   const playerGoal = createGoal(1, 0x27c2ff);
   const aiGoal = createGoal(-1, 0xff7a45);
   group.add(playerGoal.group, aiGoal.group);
 
-  const standMaterial = new THREE.MeshStandardMaterial({ color: 0x080d19, metalness: 0.5, roughness: 0.65 });
-  group.add(createBox(5, 2.2, 58, standMaterial, -20.5, 0.6, 0));
-  group.add(createBox(5, 2.2, 58, standMaterial, 20.5, 0.6, 0));
-  group.add(createBox(36, 2.2, 5, standMaterial, 0, 0.6, -29));
-  group.add(createBox(36, 2.2, 5, standMaterial, 0, 0.6, 29));
+  const standPlacements: BoxPlacement[] = [];
+  for (const sign of [-1, 1]) {
+    for (let level = 0; level < 3; level += 1) {
+      standPlacements.push(
+        {
+          size: [2.2, 1, 58 - level * 2],
+          position: [sign * (19.5 + level * 1.5), 0.6 + level * 1.2, 0],
+        },
+        {
+          size: [36 - level * 2, 1, 2.2],
+          position: [0, 0.6 + level * 1.2, sign * (27.5 + level * 1.5)],
+        },
+      );
+    }
+  }
+  group.add(
+    createBoxBatch(
+      standPlacements,
+      new THREE.MeshStandardMaterial({ color: 0x080d19, metalness: 0.5, roughness: 0.65 }),
+    ),
+  );
   group.add(createCrowd());
 
-  return { group, playerGoalLight: playerGoal.light, aiGoalLight: aiGoal.light };
+  for (const sign of [-1, 1]) {
+    const screen = createScreen(sign === 1 ? 'BLUE ARMY' : 'ORANGE ARMY', sign === 1 ? 0x27c2ff : 0xff7a45);
+    screen.position.set(0, 8.5, sign * 31);
+    screen.rotation.y = sign === 1 ? Math.PI : 0;
+    group.add(screen);
+  }
+
+  const update = createBoostPads(group);
+  return { group, playerGoalLight: playerGoal.light, aiGoalLight: aiGoal.light, update };
 }
 
 export function createLighting(scene: THREE.Scene): void {
-  const hemisphere = new THREE.HemisphereLight(0x9fd8ff, 0x071022, 1.65);
-  scene.add(hemisphere);
-  const keyLight = new THREE.DirectionalLight(0xf2f7ff, 3.2);
+  scene.add(new THREE.HemisphereLight(0x9fd8ff, 0x071022, 1.8));
+  const keyLight = new THREE.DirectionalLight(0xf2f7ff, 2.8);
   keyLight.position.set(12, 26, 14);
   keyLight.castShadow = true;
-  keyLight.shadow.mapSize.set(2048, 2048);
-  keyLight.shadow.camera.left = -32;
-  keyLight.shadow.camera.right = 32;
-  keyLight.shadow.camera.top = 32;
-  keyLight.shadow.camera.bottom = -32;
+  keyLight.shadow.mapSize.set(1024, 1024);
+  keyLight.shadow.camera.left = -30;
+  keyLight.shadow.camera.right = 30;
+  keyLight.shadow.camera.top = 30;
+  keyLight.shadow.camera.bottom = -30;
   keyLight.shadow.camera.near = 1;
   keyLight.shadow.camera.far = 70;
   keyLight.shadow.bias = -0.0004;
+  keyLight.shadow.normalBias = 0.03;
   scene.add(keyLight);
-  const rimLight = new THREE.DirectionalLight(0x397cff, 1.4);
-  rimLight.position.set(-18, 10, -20);
-  scene.add(rimLight);
+  const blueRim = new THREE.DirectionalLight(0x397cff, 1.6);
+  blueRim.position.set(-18, 10, -20);
+  scene.add(blueRim);
+  const orangeRim = new THREE.DirectionalLight(0xff7a45, 0.85);
+  orangeRim.position.set(18, 8, 20);
+  scene.add(orangeRim);
 }
 
 export function createBallView(): THREE.Group {
   const group = new THREE.Group();
   const ball = new THREE.Mesh(
-    new THREE.SphereGeometry(BALL_RADIUS, 32, 24),
-    new THREE.MeshStandardMaterial({ color: 0xf2f6ff, metalness: 0.18, roughness: 0.3 }),
+    new THREE.SphereGeometry(BALL_RADIUS, 24, 16),
+    new THREE.MeshStandardMaterial({ color: 0xf2f6ff, metalness: 0.18, roughness: 0.28 }),
   );
   ball.castShadow = true;
   ball.receiveShadow = true;
   group.add(ball);
   const panels = new THREE.Mesh(
-    new THREE.SphereGeometry(BALL_RADIUS * 1.004, 16, 12),
-    new THREE.MeshBasicMaterial({ color: 0x173c56, wireframe: true, transparent: true, opacity: 0.3 }),
+    new THREE.SphereGeometry(BALL_RADIUS * 1.004, 12, 8),
+    new THREE.MeshBasicMaterial({ color: 0x173c56, wireframe: true, transparent: true, opacity: 0.34 }),
   );
   group.add(panels);
+  const glow = createGlowSprite(0x8ee7ff, 3.4);
+  glow.material.opacity = 0.24;
+  group.add(glow);
   return group;
 }
 
@@ -299,75 +465,111 @@ export function createCarView(color: number, isPlayer: boolean): CarView {
   const bodyMaterial = new THREE.MeshStandardMaterial({
     color,
     emissive: color,
-    emissiveIntensity: 0.16,
-    metalness: 0.72,
-    roughness: 0.24,
+    emissiveIntensity: 0.22,
+    metalness: 0.78,
+    roughness: 0.2,
   });
-  const darkMaterial = new THREE.MeshStandardMaterial({ color: 0x070d17, metalness: 0.55, roughness: 0.38 });
+  const darkMaterial = new THREE.MeshStandardMaterial({ color: 0x070d17, metalness: 0.6, roughness: 0.32 });
   const glassMaterial = new THREE.MeshStandardMaterial({
     color: 0x102c3d,
     emissive: 0x0b1c2c,
-    metalness: 0.85,
-    roughness: 0.12,
+    metalness: 0.88,
+    roughness: 0.1,
   });
-
-  const body = createBox(1.85, 0.5, 3.25, bodyMaterial, 0, 0.62, 0);
+  const body = createBoxBatch(
+    [
+      { size: [1.85, 0.46, 3.35], position: [0, 0.6, 0] },
+      { size: [1.68, 0.2, 1.05], position: [0, 0.91, 0.92], rotationX: -0.12 },
+    ],
+    bodyMaterial,
+  );
   body.castShadow = true;
   body.receiveShadow = true;
   group.add(body);
-  const hood = createBox(1.68, 0.2, 1.05, bodyMaterial, 0, 0.93, 0.92);
-  hood.rotation.x = -0.12;
-  hood.castShadow = true;
-  group.add(hood);
-  const cabin = createBox(1.42, 0.58, 1.5, glassMaterial, 0, 1.08, -0.38);
+  const cabin = createBox(1.38, 0.54, 1.5, glassMaterial, 0, 1.04, -0.38);
   cabin.castShadow = true;
   group.add(cabin);
-  group.add(createBox(1.9, 0.18, 0.25, darkMaterial, 0, 0.46, 1.68));
-  group.add(createBox(1.9, 0.18, 0.25, darkMaterial, 0, 0.46, -1.68));
+  const darkParts = createBoxBatch(
+    [
+      { size: [1.9, 0.16, 0.25], position: [0, 0.43, 1.72] },
+      { size: [1.9, 0.16, 0.25], position: [0, 0.43, -1.72] },
+      { size: [1.8, 0.12, 0.38], position: [0, 1.12, -1.5] },
+      { size: [0.12, 0.5, 0.16], position: [-0.65, 0.83, -1.42] },
+      { size: [0.12, 0.5, 0.16], position: [0.65, 0.83, -1.42] },
+      { size: [0.12, 0.18, 2.4], position: [-0.96, 0.38, 0] },
+      { size: [0.12, 0.18, 2.4], position: [0.96, 0.38, 0] },
+    ],
+    darkMaterial,
+  );
+  darkParts.castShadow = true;
+  group.add(darkParts);
 
   const wheels: THREE.Mesh[] = [];
-  const wheelGeometry = new THREE.CylinderGeometry(0.42, 0.42, 0.34, 16);
+  const wheelGeometry = new THREE.CylinderGeometry(0.42, 0.42, 0.34, 12);
   for (const x of [-0.98, 0.98]) {
     for (const z of [-1.05, 1.05]) {
       const wheel = new THREE.Mesh(wheelGeometry, darkMaterial);
       wheel.rotation.z = Math.PI / 2;
       wheel.position.set(x, 0.43, z);
-      wheel.castShadow = true;
       wheels.push(wheel);
       group.add(wheel);
     }
   }
 
-  const headlightMaterial = new THREE.MeshBasicMaterial({ color: 0xd9f8ff });
-  group.add(createBox(0.42, 0.16, 0.06, headlightMaterial, -0.52, 0.72, 1.65));
-  group.add(createBox(0.42, 0.16, 0.06, headlightMaterial, 0.52, 0.72, 1.65));
+  group.add(
+    createBoxBatch(
+      [
+        { size: [0.42, 0.16, 0.06], position: [-0.52, 0.72, 1.7] },
+        { size: [0.42, 0.16, 0.06], position: [0.52, 0.72, 1.7] },
+      ],
+      new THREE.MeshBasicMaterial({ color: 0xd9f8ff, toneMapped: false }),
+    ),
+  );
+  group.add(
+    createBoxBatch(
+      [
+        { size: [0.38, 0.14, 0.06], position: [-0.55, 0.67, -1.72] },
+        { size: [0.38, 0.14, 0.06], position: [0.55, 0.67, -1.72] },
+      ],
+      new THREE.MeshBasicMaterial({ color: 0xff3344, toneMapped: false }),
+    ),
+  );
 
   const boostFlames: THREE.Mesh[] = [];
   for (const x of [-0.48, 0.48]) {
     const flame = new THREE.Mesh(
-      new THREE.ConeGeometry(0.2, 1.05, 12),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.88 }),
+      new THREE.ConeGeometry(0.2, 1.15, 8),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
     );
     flame.rotation.x = -Math.PI / 2;
-    flame.position.set(x, 0.62, -2.05);
+    flame.position.set(x, 0.62, -2.1);
     flame.visible = false;
     boostFlames.push(flame);
     group.add(flame);
   }
 
-  const underglow = new THREE.PointLight(color, 5, 5, 2);
-  underglow.position.y = 0.35;
-  group.add(underglow);
-
-  if (isPlayer) {
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(1.3, 1.48, 40),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false }),
-    );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.045;
-    group.add(ring);
-  }
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(1.25, 1.62, 32),
+    new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: isPlayer ? 0.68 : 0.38,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+    }),
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.045;
+  group.add(ring);
   group.add(createLabel(isPlayer ? 'VOUS' : 'IA', color));
   return { group, boostFlames, wheels };
 }

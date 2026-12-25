@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BALL_RADIUS, FIELD_HALF_LENGTH, FIELD_HALF_WIDTH } from './constants';
+import { BALL_RADIUS, BOOST_PADS, FIELD_HALF_LENGTH, FIELD_HALF_WIDTH } from './constants';
 import { advanceClock, formatTime, getWinner } from './match';
 import {
   createBallState,
@@ -8,6 +8,7 @@ import {
   getAiInput,
   resolveCarBallCollision,
   updateBall,
+  updateBoostPads,
   updateCar,
 } from './physics';
 
@@ -109,5 +110,24 @@ describe('AI and match', () => {
     expect(getWinner({ player: 2, ai: 1 })).toBe('player');
     expect(getWinner({ player: 1, ai: 2 })).toBe('ai');
     expect(getWinner({ player: 1, ai: 1 })).toBe('draw');
+  });
+});
+
+describe('boost pads', () => {
+  it('recharge le nitro puis déclenche le respawn', () => {
+    const pad = BOOST_PADS[2];
+    const first = createCarState(pad.x, pad.z, 0);
+    const second = createCarState(0, 20, 0);
+    const timers = BOOST_PADS.map(() => 0);
+    first.boost = 20;
+    updateBoostPads(first, second, timers, 1 / 60);
+    expect(first.boost).toBe(55);
+    expect(timers[2]).toBeGreaterThan(0);
+    updateBoostPads(first, second, timers, 1 / 60);
+    expect(first.boost).toBe(55);
+    first.position.x = 0;
+    first.position.z = 0;
+    updateBoostPads(first, second, timers, 5);
+    expect(timers[2]).toBe(0);
   });
 });

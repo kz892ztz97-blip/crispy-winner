@@ -1,6 +1,7 @@
 import {
   ARENA_HEIGHT,
   BALL_RADIUS,
+  BOOST_PADS,
   CAR_CENTER_HEIGHT,
   CAR_COLLISION_RADIUS,
   FIELD_HALF_LENGTH,
@@ -354,4 +355,27 @@ export function getAiInput(car: CarState, ball: BallState): ControlInput {
     boost: behindBall && absoluteDifference < 0.16 && distanceToBall > 7 && car.boost > 15,
     jump: ball.position.y > 1.8 && distanceToBall < 4.5 && car.grounded,
   };
+}
+
+function tryCollectBoostPad(car: CarState, padIndex: number, timers: number[]): boolean {
+  const pad = BOOST_PADS[padIndex];
+  const radius = pad.large ? 1.5 : 1.05;
+  const distance = Math.hypot(car.position.x - pad.x, car.position.z - pad.z);
+  if (!car.grounded || distance > radius || car.boost >= 99.5) {
+    return false;
+  }
+  car.boost = pad.large ? 100 : Math.min(100, car.boost + 35);
+  timers[padIndex] = pad.large ? 6 : 4;
+  return true;
+}
+
+export function updateBoostPads(first: CarState, second: CarState, timers: number[], deltaSeconds: number): void {
+  for (let index = 0; index < timers.length; index += 1) {
+    timers[index] = Math.max(0, timers[index] - deltaSeconds);
+  }
+  for (let index = 0; index < BOOST_PADS.length; index += 1) {
+    if (timers[index] <= 0) {
+      tryCollectBoostPad(first, index, timers) || tryCollectBoostPad(second, index, timers);
+    }
+  }
 }

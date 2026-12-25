@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import {
+  BOOST_PADS,
   FIXED_TIME_STEP,
   MATCH_DURATION,
   TEAM_COLORS,
 } from './constants';
+import { GameEffects } from './effects';
 import { advanceClock, getWinner } from './match';
 import type { Scores } from './match';
 import {
@@ -17,6 +19,7 @@ import {
   resolveCarBallCollision,
   resolveCarCollision,
   updateBall,
+  updateBoostPads,
   updateCar,
 } from './physics';
 import type { BallState, ControlInput, Team } from './types';
@@ -66,7 +69,14 @@ export class RocketGame {
   private readonly playerView: CarView;
   private readonly aiView: CarView;
   private readonly ballView: THREE.Group;
+  private readonly effects: GameEffects;
   private readonly resizeObserver: ResizeObserver;
+  private readonly boostPadTimers = BOOST_PADS.map(() => 0);
+  private readonly maxPixelRatio: number;
+  private readonly softwareRenderer: boolean;
+  private pixelRatio: number;
+  private frameTimeAverage = 1 / 60;
+  private qualityTimer = 0;
   private readonly player = createCarState(0, 14, Math.PI);
   private readonly ai = createCarState(0, -14, 0);
   private readonly ball: BallState = createBallState();
@@ -93,17 +103,28 @@ export class RocketGame {
     this.container = container;
     this.callbacks = callbacks;
     this.scene.background = new THREE.Color(0x070b18);
-    this.scene.fog = new THREE.FogExp2(0x070b18, 0.011);
+    this.scene.fog = new THREE.FogExp2(0x070b18, 0.007);
     this.camera.position.set(0, 17, 30);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+    const gl = this.renderer.getContext();
+    const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+    const rendererName = debugInfo ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL)) : '';
+    this.softwareRenderer = /swiftshader|llvmpipe|software/i.test(rendererName);
+    if (this.softwareRenderer) {
+      this.scene.fog = null;
+    }
+    this.maxPixelRatio = this.softwareRenderer ? 0.67 : Math.min(window.devicePixelRatio || 1, 1.5);
+    this.pixelRatio = this.maxPixelRatio;
+    this.renderer.setPixelRatio(this.pixelRatio);
+    this.renderer.shadowMap.enabled = !this.softwareRenderer;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMapping = this.softwareRenderer ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
     this.renderer.domElement.id = 'game-canvas';
+    this.renderer.domElement.dataset.renderMode = this.softwareRenderer ? 'performance' : 'high';
+    this.renderer.domElement.dataset.pixelRatio = this.pixelRatio.toFixed(2);
     this.renderer.domElement.setAttribute('aria-label', 'Arène de football automobile 3D');
     container.appendChild(this.renderer.domElement);
 
@@ -113,7 +134,15 @@ export class RocketGame {
     this.playerView = createCarView(TEAM_COLORS.player, true);
     this.aiView = createCarView(TEAM_COLORS.ai, false);
     this.ballView = createBallView();
-    this.scene.add(this.playerView.group, this.aiView.group, this.ballView);
+    this.effects = new GameEffects();
+    this.scene.add(this.playerView.group, this.aiView.group, this.ballView, this.effects.group);
+    if (this.softwareRenderer) {
+      this.usePerformanceMaterials();
+    }
+    this.arena.group.traverse((object) => {
+      object.updateMatrix();
+      object.matrixAutoUpdate = false;
+    });
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
@@ -217,9 +246,11 @@ export class RocketGame {
     if (this.disposed) {
       return;
     }
-    const deltaSeconds = Math.min(Math.max((time - this.lastFrame) / 1000, 0), 0.05);
+    const rawDelta = Math.max((time - this.lastFrame) / 1000, 0.001);
+    const deltaSeconds = Math.min(rawDelta, 0.1);
     this.lastFrame = time;
     this.elapsed += deltaSeconds;
+    this.updateQuality(rawDelta);
 
     if (this.status === 'playing') {
       if (this.resetTimer > 0) {
@@ -230,9 +261,14 @@ export class RocketGame {
         }
       } else {
         this.accumulator += deltaSeconds;
-        while (this.accumulator >= FIXED_TIME_STEP && this.resetTimer <= 0) {
+        let steps = 0;
+        while (this.accumulator >= FIXED_TIME_STEP && this.resetTimer <= 0 && steps < 6) {
           this.step(FIXED_TIME_STEP);
           this.accumulator -= FIXED_TIME_STEP;
+          steps += 1;
+        }
+        if (steps === 6) {
+          this.accumulator = 0;
         }
         if (this.resetTimer <= 0) {
           this.timeRemaining = advanceClock(this.timeRemaining, deltaSeconds);
@@ -246,12 +282,19 @@ export class RocketGame {
     }
 
     this.goalFlash = Math.max(0, this.goalFlash - deltaSeconds * 1.25);
-    this.arena.aiGoalLight.intensity = 28 + (this.flashTeam === 'player' ? this.goalFlash * 85 : 0);
-    this.arena.playerGoalLight.intensity = 28 + (this.flashTeam === 'ai' ? this.goalFlash * 85 : 0);
+    this.arena.aiGoalLight.intensity = 32 + (this.flashTeam === 'player' ? this.goalFlash * 85 : 0);
+    this.arena.playerGoalLight.intensity = 32 + (this.flashTeam === 'ai' ? this.goalFlash * 85 : 0);
+    this.arena.update(this.elapsed, this.boostPadTimers);
+    this.effects.update(
+      deltaSeconds,
+      this.ball.position,
+      Math.hypot(this.ball.velocity.x, this.ball.velocity.y, this.ball.velocity.z),
+      this.status === 'playing' && this.resetTimer <= 0,
+    );
     this.hudTimer -= deltaSeconds;
     if (this.hudTimer <= 0) {
       this.emitHud();
-      this.hudTimer = 0.08;
+      this.hudTimer = 0.1;
     }
 
     if (this.status === 'ready') {
@@ -272,6 +315,7 @@ export class RocketGame {
     updateCar(this.player, playerInput, deltaSeconds);
     updateCar(this.ai, aiInput, deltaSeconds);
     resolveCarCollision(this.player, this.ai);
+    updateBoostPads(this.player, this.ai, this.boostPadTimers, deltaSeconds);
     updateBall(this.ball, deltaSeconds);
     resolveCarBallCollision(this.player, this.ball);
     resolveCarBallCollision(this.ai, this.ball);
@@ -297,6 +341,7 @@ export class RocketGame {
 
   private handleGoal(team: Team): void {
     this.scores[team] += 1;
+    this.effects.burst(this.ball.position, TEAM_COLORS[team]);
     this.resetTimer = 1.8;
     this.flashTeam = team;
     this.goalFlash = 1;
@@ -326,6 +371,8 @@ export class RocketGame {
     resetCar(this.player, 0, 14, Math.PI);
     resetCar(this.ai, 0, -14, 0);
     resetBall(this.ball);
+    this.boostPadTimers.fill(0);
+    this.effects.reset(this.ball.position);
     this.playerBoosting = false;
     this.aiBoosting = false;
   }
@@ -390,10 +437,97 @@ export class RocketGame {
     this.camera.lookAt(this.cameraLookTarget);
     const targetFov = 60 + clamp(speed / 28, 0, 1) * 8;
     this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, 1 - Math.exp(-deltaSeconds * 4));
-    this.camera.updateProjectionMatrix();
+    if (Math.abs(this.camera.fov - targetFov) > 0.01) {
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private usePerformanceMaterials(): void {
+    const replacements = new Map<THREE.MeshStandardMaterial, THREE.Material>();
+    const replace = (material: THREE.Material, basic: boolean): THREE.Material => {
+      if (!(material instanceof THREE.MeshStandardMaterial)) {
+        return material;
+      }
+      const existing = replacements.get(material);
+      if (existing) {
+        return existing;
+      }
+      const common = {
+        map: material.map,
+        transparent: material.transparent,
+        opacity: material.opacity,
+        side: material.side,
+        depthWrite: material.depthWrite,
+        depthTest: material.depthTest,
+        blending: material.blending,
+        vertexColors: material.vertexColors,
+        wireframe: material.wireframe,
+        toneMapped: material.toneMapped,
+      };
+      let simplified: THREE.Material;
+      if (basic) {
+        const color = material.color
+          .clone()
+          .add(material.emissive.clone().multiplyScalar(material.emissiveIntensity));
+        simplified = new THREE.MeshBasicMaterial({ ...common, color });
+      } else {
+        simplified = new THREE.MeshLambertMaterial({
+          ...common,
+          color: material.color.clone(),
+          emissive: material.emissive.clone(),
+          emissiveIntensity: material.emissiveIntensity,
+          flatShading: material.flatShading,
+        });
+      }
+      replacements.set(material, simplified);
+      return simplified;
+    };
+    const replaceObject = (object: THREE.Object3D, basic: boolean): void => {
+      const renderable = object as THREE.Mesh;
+      if (!renderable.material) {
+        return;
+      }
+      if (Array.isArray(renderable.material)) {
+        renderable.material = renderable.material.map((material) => replace(material, basic));
+      } else {
+        renderable.material = replace(renderable.material, basic);
+      }
+    };
+    this.arena.group.traverse((object) => replaceObject(object, true));
+    this.scene.traverse((object) => replaceObject(object, false));
+    for (const original of replacements.keys()) {
+      original.dispose();
+    }
+  }
+
+  private updateQuality(rawDelta: number): void {
+    const sample = Math.min(rawDelta, 0.25);
+    this.frameTimeAverage = THREE.MathUtils.lerp(this.frameTimeAverage, sample, 0.05);
+    if (this.softwareRenderer) {
+      return;
+    }
+    this.qualityTimer += sample;
+    if (this.qualityTimer < 3) {
+      return;
+    }
+    this.qualityTimer = 0;
+    let nextPixelRatio = this.pixelRatio;
+    if (this.frameTimeAverage > 1 / 42) {
+      nextPixelRatio = Math.max(0.75, this.pixelRatio - 0.25);
+    } else if (this.frameTimeAverage < 1 / 58) {
+      nextPixelRatio = Math.min(this.maxPixelRatio, this.pixelRatio + 0.1);
+    }
+    if (nextPixelRatio !== this.pixelRatio) {
+      this.pixelRatio = nextPixelRatio;
+      this.renderer.setPixelRatio(this.pixelRatio);
+      this.renderer.domElement.dataset.pixelRatio = this.pixelRatio.toFixed(2);
+    }
   }
 
   private emitHud(): void {
+    this.renderer.domElement.dataset.fps = Math.round(1 / this.frameTimeAverage).toString();
+    this.renderer.domElement.dataset.drawCalls = this.renderer.info.render.calls.toString();
+    this.renderer.domElement.dataset.triangles = this.renderer.info.render.triangles.toString();
     this.callbacks.onHud?.({
       scores: { ...this.scores },
       timeRemaining: this.timeRemaining,

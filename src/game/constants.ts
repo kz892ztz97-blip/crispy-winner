@@ -14,3 +14,16 @@ export const TEAM_COLORS = {
   player: 0x27c2ff,
   ai: 0xff7a45,
 } as const;
+
+export const BOOST_PADS = [
+  { x: -10, z: 0, large: true },
+  { x: 10, z: 0, large: true },
+  { x: -7, z: -10, large: false },
+  { x: 7, z: -10, large: false },
+  { x: -7, z: 10, large: false },
+  { x: 7, z: 10, large: false },
+  { x: -11, z: -18, large: false },
+  { x: 11, z: -18, large: false },
+  { x: -11, z: 18, large: false },
+  { x: 11, z: 18, large: false },
+] as const;
