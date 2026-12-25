@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#070b18" />
+    <meta name="description" content="Crispy Winner, un prototype de football automobile 3D jouable dans le navigateur." />
+    <title>Crispy Winner — Football automobile 3D</title>
+  </head>
+  <body>
+    <main id="app">
+      <div id="game-container"></div>
+
+      <div class="hud">
+        <div class="scoreboard" aria-label="Score du match">
+          <div class="team team-player">
+            <span class="team-name">VOUS</span>
+            <strong id="player-score">0</strong>
+          </div>
+          <div class="match-clock">
+            <span id="match-time">02:00</span>
+            <small>TEMPS</small>
+          </div>
+          <div class="team team-ai">
+            <strong id="ai-score">0</strong>
+            <span class="team-name">IA</span>
+          </div>
+        </div>
+
+        <button id="pause-button" class="pause-button" type="button" aria-label="Mettre le match en pause">Ⅱ</button>
+
+        <div class="speed-panel">
+          <div class="speed-readout">
+            <strong id="speed-value">0</strong>
+            <span>KM/H</span>
+          </div>
+          <div class="boost-label">
+            <span>NITRO</span>
+            <span id="boost-value">100</span>
+          </div>
+          <div class="boost-track">
+            <div id="boost-fill" class="boost-fill"></div>
+          </div>
+        </div>
+
+        <div class="controls-hint">
+          <span><kbd>ZQSD</kbd> conduir</span>
+          <span><kbd>ESPACE</kbd> sauter</span>
+          <span><kbd>SHIFT</kbd> nitro</span>
+        </div>
+      </div>
+
+      <div id="goal-announcement" class="goal-announcement" role="status" aria-live="polite">
+        <strong>BUT !</strong>
+        <span id="goal-team"></span>
+      </div>
+
+      <section id="start-screen" class="screen visible" aria-labelledby="game-title">
+        <div class="panel start-panel">
+          <span class="eyebrow">FOOTBALL AUTOMOBILE 3D</span>
+          <h1 id="game-title">CRISPY<br /><em>WINNER</em></h1>
+          <p>Dompte ta voiture, envoie le ballon dans le but orange et bats l’IA avant la fin du chrono.</p>
+          <button id="start-button" class="primary-button" type="button">JOUER</button>
+          <div class="controls-grid">
+            <div><kbd>ZQSD / WASD</kbd><span>Conduire</span></div>
+            <div><kbd>ESPACE</kbd><span>Sauter</span></div>
+            <div><kbd>SHIFT</kbd><span>Nitro</span></div>
+            <div><kbd>ÉCHAP</kbd><span>Pause</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="pause-screen" class="screen" aria-labelledby="pause-title">
+        <div class="panel compact-panel">
+          <span class="eyebrow">MATCH INTERROMPU</span>
+          <h2 id="pause-title">PAUSE</h2>
+          <button id="resume-button" class="primary-button" type="button">REPRENDRE</button>
+          <button id="pause-restart-button" class="secondary-button" type="button">RECOMMENCER</button>
+        </div>
+      </section>
+
+      <section id="end-screen" class="screen" aria-labelledby="end-title">
+        <div class="panel compact-panel">
+          <span class="eyebrow">TEMPS ÉCOULÉ</span>
+          <h2 id="end-title">VICTOIRE</h2>
+          <p id="end-score" class="end-score">0 — 0</p>
+          <button id="replay-button" class="primary-button" type="button">REVANCHE</button>
+        </div>
+      </section>
+
+      <div class="touch-controls" aria-label="Commandes tactiles">
+        <div class="touch-steering">
+          <button class="touch-button" data-control="KeyA" type="button" aria-label="Tourner à gauche">←</button>
+          <button class="touch-button" data-control="KeyD" type="button" aria-label="Tourner à droite">→</button>
+        </div>
+        <div class="touch-actions">
+          <button class="touch-button touch-small" data-control="KeyS" type="button" aria-label="Freiner ou reculer">FREIN</button>
+          <button class="touch-button touch-small" data-control="Space" type="button" aria-label="Sauter">SAUT</button>
+          <button class="touch-button touch-boost" data-control="ShiftLeft" type="button" aria-label="Utiliser le nitro">NITRO</button>
+          <button class="touch-button touch-accelerate" data-control="KeyW" type="button" aria-label="Accélérer">GAZ</button>
+        </div>
+      </div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
